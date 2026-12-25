@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>فضاء OS — نسخة مستقرة</title>
+<style>
+:root{--glass:rgba(20,24,38,.72);--border:rgba(255,255,255,.28);--accent:#7dffb0}
+*{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,sans-serif}
+html,body{width:100%;height:100%;overflow:hidden;background:#070b16;color:#fff}
+#cam,#gl{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#cam{z-index:1;display:none}#cam.on{display:block}#cam.mirrored{transform:scaleX(-1)}
+#gl{z-index:2;display:block}
+.glass{background:var(--glass);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border:1px solid var(--border)}
+button{color:#fff;background:rgba(255,255,255,.16);border:0;border-radius:14px;padding:8px 13px;cursor:pointer;font-size:13px;font-weight:600}
+button:hover{background:rgba(255,255,255,.28)}
+input{flex:1;min-width:160px;background:rgba(0,0,0,.4);border:1px solid rgba(255,255,255,.22);border-radius:12px;color:#fff;padding:9px 12px;font-size:14px;outline:0}
+#top{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:40;display:flex;gap:8px;align-items:center;padding:6px 12px;border-radius:999px;font-size:13px}
+#home{position:fixed;inset:0;z-index:10;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:14px;padding:64px 14px 20px}
+#home.off{display:none}
+.row{display:flex;flex-wrap:wrap;justify-content:center;gap:12px}
+.app{width:92px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer}
+.ico{width:62px;height:62px;border-radius:20px;display:grid;place-items:center;font-size:28px;background:linear-gradient(150deg,#4facfe,#7b2ff7);box-shadow:0 10px 24px rgba(0,0,0,.4)}
+.app span{font-size:12px;text-align:center}
+.win{position:fixed;top:64px;left:50%;transform:translateX(-50%);width:min(760px,94vw);max-height:80vh;z-index:25;border-radius:24px;padding:14px;display:flex;flex-direction:column;gap:10px;overflow:auto}
+.win header{display:flex;justify-content:space-between;align-items:center;font-weight:700}
+.dots{display:flex;gap:6px;direction:ltr}
+.dot{width:13px;height:13px;border-radius:50%;padding:0;border:0}
+.red{background:#ff5f57}.orange{background:#febc2e}.green{background:#28c840}
+.flex{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+iframe{width:100%;aspect-ratio:16/9;border:0;border-radius:14px;background:#000}
+.note{font-size:12px;opacity:.82;line-height:1.6}
+#hud{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);z-index:45;display:none;gap:10px;align-items:center;padding:8px 16px;border-radius:999px;font-size:13px}
+#toast{position:fixed;top:60px;left:50%;transform:translateX(-50%);z-index:60;padding:8px 16px;border-radius:14px;font-size:12px;display:none}
+</style>
+</head>
+<body>
+<video id="cam" autoplay playsinline muted></video>
+<canvas id="gl"></canvas>
+
+<div id="top" class="glass">
+  <b id="clock">--:--</b>
+  <button id="bHome">الرئيسية</button>
+  <button id="bCam">الكاميرا</button>
+</div>
+
+<main id="home"></main>
+<div id="hud" class="glass"><button id="bExit">خروج</button><span id="hudText"></span></div>
+<div id="toast" class="glass"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+let toastTimer;
+function toast(msg){
+  const t = $('#toast');
+  t.textContent = msg;
+  t.style.display = 'block';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.style.display = 'none', 3400);
+}
+window.addEventListener('error', e => toast('خطأ: ' + (e.message || 'تحقق من الاتصال')));
+
+/* ---------- Three.js آمن ---------- */
+const has3D = !!window.THREE;
+let renderer, scene, camera, activeGame = null;
+const keys = Object.create(null);
+const view = { yaw: 0, pitch: 0 };
+
+function init3D(){
+  if(!has3D) return toast('تعذر تحميل Three.js، التطبيقات والروابط تعمل بدون 3D');
+  const canvas = $('#gl');
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.75));
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.1, 500);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x334466, 1));
+  const grid = new THREE.GridHelper(120, 40, 0x7dffb0, 0x26324d);
+  grid.position.y = -2;
+  scene.add(grid);
+  onResize();
+}
+function onResize(){
+  if(!renderer || !camera) return;
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', onResize);
+
+/* ---------- النوافذ ---------- */
+function closeAllWins(){ document.querySelectorAll('.win').forEach(w => w.remove()); }
+function openWin(title, render){
+  closeAllWins();
+  const w = document.createElement('section');
+  w.className = 'win glass';
+  w.innerHTML = `<header><span>${title}</span><div class="dots"><button class="dot green" title="شفافية"></button><button class="dot orange" title="ملء"></button><button class="dot red" title="إغلاق"></button></div></header><div class="body"></div>`;
+  w.querySelector('.red').onclick = () => w.remove();
+  w.querySelector('.orange').onclick = () => {
+    w.style.width = w.style.width === '98vw' ? '' : '98vw';
+    w.style.height = w.style.height === '86vh' ? '' : '86vh';
+  };
+  w.querySelector('.green').onclick = () => {
+    w.style.opacity = w.style.opacity === '0.55' ? '1' : '0.55';
+  };
+  document.body.append(w);
+  render(w.querySelector('.body'), w);
+}
+
+/* ---------- استخراج رابط يوتيوب ---------- */
+function extractYT(input){
+  const m = input.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/);
+  return m ? m[1] : null;
+}
+
+function openYouTube(){
+  openWin('🎬 YouTube', body => {
+    body.innerHTML = `
+      <div class="flex">
+        <input id="ytInput" placeholder="الصق رابط يوتيوب (watch أو youtu.be أو shorts)">
+        <button id="ytGo">تشغيل</button>
+        <button id="ytExt">فتح خارجي</button>
+      </div>
+      <iframe id="ytFrame" src="https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ?playsinline=1" allow="autoplay;encrypted-media;fullscreen;picture-in-picture" allowfullscreen></iframe>
+      <p class="note">إذا رفض الفيديو التشغيل داخل الإطار بسبب إعدادات القناة، اضغط «فتح خارجي».</p>
+    `;
+    const inp = body.querySelector('#ytInput');
+    const frame = body.querySelector('#ytFrame');
+    const run = () => {
+      const raw = inp.value.trim();
+      if(!raw) return toast('أدخل رابط يوتيوب أولاً');
+      const id = extractYT(raw);
+      if(id){
+        frame.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&playsinline=1`;
+      } else {
+        window.open('https://www.youtube.com/results?search_query=' + encodeURIComponent(raw), '_blank', 'noopener');
+      }
+    };
+    body.querySelector('#ytGo').onclick = run;
+    inp.onkeydown = e => e.key === 'Enter' && run();
+    body.querySelector('#ytExt').onclick = () => {
+      const raw = inp.value.trim();
+      const url = raw ? (/^https?:\/\//.test(raw) ? raw : 'https://www.youtube.com/results?search_query=' + encodeURIComponent(raw)) : 'https://www.youtube.com';
+      window.open(url, '_blank', 'noopener');
+    };
+  });
+}
+
+function openChrome(){
+  openWin('🌐 متصفح الروابط', body => {
+    body.innerHTML = `
+      <div class="flex">
+        <input id="urlInput" placeholder="مثال: https://example.com أو كلمة بحث">
+        <button id="urlGo">فتح هنا</button>
+        <button id="urlTab">تبويب جديد</button>
+      </div>
+      <iframe id="urlFrame" src="https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D8%B1%D8%A6%D9%8A%D8%B3%D9%8A%D8%A9"></iframe>
+      <p class="note">مواقع مثل Google وX تمنع العرض داخل الإطار (X-Frame-Options)؛ استخدم «تبويب جديد» لفتحها مباشرة.</p>
+    `;
+    const inp = body.querySelector('#urlInput');
+    const frame = body.querySelector('#urlFrame');
+    const norm = v => /^https?:\/\//i.test(v) ? v : 'https://' + v;
+    body.querySelector('#urlGo').onclick = () => {
+      const v = inp.value.trim();
+      if(!v) return toast('اكتب رابطاً');
+      frame.src = norm(v);
+    };
+    body.querySelector('#urlTab').onclick = () => {
+      const v = inp.value.trim();
+      window.open(v ? norm(v) : 'https://www.google.com', '_blank', 'noopener');
+    };
+  });
+}
+
+function openMaps(){
+  openWin('🗺️ الخرائط', body => {
+    body.innerHTML = `<iframe src="https://www.openstreetmap.org/export/embed.html?bbox=46.50,24.55,46.90,24.85&layer=mapnik&marker=24.7136,46.6753" style="height:360px"></iframe>`;
+  });
+}
+
+function openHunter(){
+  if(!has3D) return toast('اللعبة تحتاج Three.js');
+  closeAllWins();
+  $('#home').classList.add('off');
+  $('#hud').style.display = 'flex';
+  const group = new THREE.Group();
+  const towerMat = new THREE.MeshBasicMaterial({ color: 0x8d7a68, wireframe: true });
+  const tower = new THREE.Mesh(new THREE.BoxGeometry(6, 10, 6), towerMat);
+  tower.position.set(0, 3, -22);
+  group.add(tower);
+  const beast = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, 3.2), new THREE.MeshBasicMaterial({ color: 0xff5f57, wireframe: true }));
+  beast.position.set(0, -0.9, -12);
+  group.add(beast);
+  scene.add(group);
+  let kills = 0, px = 0, pz = 0;
+  activeGame = {
+    update(dt){
+      const sp = 9 * dt;
+      if(keys.ArrowLeft || keys.a) view.yaw += 1.8 * dt;
+      if(keys.ArrowRight || keys.d) view.yaw -= 1.8 * dt;
+      if(keys.ArrowUp || keys.w){ px -= Math.sin(view.yaw) * sp; pz -= Math.cos(view.yaw) * sp; }
+      if(keys.ArrowDown || keys.s){ px += Math.sin(view.yaw) * sp; pz += Math.cos(view.yaw) * sp; }
+      camera.position.set(px, 0, pz);
+      beast.position.z += 1.8 * dt;
+      if(beast.position.z > pz + 2){ beast.position.z = pz - 28; kills++; }
+      $('#hudText').textContent = `🏹 صياد الآفاق · وحوش تم تجاوزها: ${kills}`;
+    },
+    dispose(){ scene.remove(group); }
+  };
+}
+
+function stopGame(){
+  if(activeGame && activeGame.dispose) activeGame.dispose();
+  activeGame = null;
+  $('#hud').style.display = 'none';
+  $('#home').classList.remove('off');
+  if(camera) camera.position.set(0, 0, 0);
+}
+
+/* ---------- الكاميرا ---------- */
+let camStream = null;
+$('#bCam').onclick = async () => {
+  const v = $('#cam');
+  if(camStream){
+    camStream.getTracks().forEach(t => t.stop());
+    camStream = null;
+    v.classList.remove('on');
+    return;
+  }
+  try{
+    camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    v.srcObject = camStream;
+    v.classList.add('on');
+    await v.play();
+  } catch {
+    toast('تعذر فتح الكاميرا (تحقق من إذن المتصفح وHTTPS)');
+  }
+};
+
+/* ---------- التطبيقات ---------- */
+const APPS = [
+  ['🎬', 'YouTube', openYouTube],
+  ['🌐', 'المتصفح', openChrome],
+  ['🗺️', 'الخرائط', openMaps],
+  ['🏹', 'صياد الآفاق', openHunter]
+];
+const row = document.createElement('div');
+row.className = 'row';
+APPS.forEach(([icon, name, fn]) => {
+  const a = document.createElement('div');
+  a.className = 'app';
+  a.innerHTML = `<div class="ico">${icon}</div><span>${name}</span>`;
+  a.onclick = fn;
+  row.append(a);
+});
+$('#home').append(row);
+
+$('#bHome').onclick = () => { stopGame(); closeAllWins(); };
+$('#bExit').onclick = stopGame;
+addEventListener('keydown', e => { keys[e.key] = true; if(e.key === 'Escape') $('#bHome').click(); });
+addEventListener('keyup', e => { keys[e.key] = false; });
+
+function tickClock(){ $('#clock').textContent = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }); }
+tickClock();
+setInterval(tickClock, 5000);
+
+init3D();
+let last = performance.now();
+function loop(now){
+  requestAnimationFrame(loop);
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if(activeGame) activeGame.update(dt);
+  if(renderer && scene && camera){
+    camera.rotation.set(view.pitch, view.yaw, 0);
+    renderer.render(scene, camera);
+  }
+}
+requestAnimationFrame(loop);
+toast('تم تشغيل فضاء OS المستقر');
+</script>
+</body>
+</html>
